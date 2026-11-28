@@ -9,6 +9,10 @@ var router = express.Router();
 router.get('/products', function (req, res) {
   var db = store.read();
   var category = req.query.category;
+  if ((category != null && typeof category !== 'string') ||
+      (req.query.search != null && typeof req.query.search !== 'string')) {
+    return res.status(400).json({ error: 'Use a single value for each product filter' });
+  }
   var search = (req.query.search || '').toLowerCase().trim();
 
   var list = (db.products || []).map(function (p) {
