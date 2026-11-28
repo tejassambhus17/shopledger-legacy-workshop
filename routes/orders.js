@@ -29,29 +29,37 @@ router.get('/orders/:id', function (req, res) {
 router.post('/orders', function (req, res) {
   var db = store.read();
   var body = req.body || {};
-  var items = [];
+  var resolved = orders.resolveItems(db.products, body.items == null ? [] : body.items);
+  if (resolved.error) return res.status(400).json({ error: resolved.error });
+  var items = resolved.items;
 
-  if (!body.items || !body.items.length) {
+  if (!items.length) {
     return res.status(400).json({ error: 'Pick at least one item to place an order' });
   }
 
-  for (var i = 0; i < body.items.length; i++) {
-    var p = inventory.find(db.products, body.items[i].id);
-    if (!p) {
-      return res.status(400).json({ error: 'Unknown product ID ' + body.items[i].id });
-    }
-    var q = parseInt(body.items[i].qty, 10);
-    if (!q || q < 1) q = 1;
+  var paymentMode = body.paymentMode == null || body.paymentMode === '' ? 'cash' : body.paymentMode;
+  if (typeof paymentMode !== 'string' || !['cash', 'upi', 'khata'].includes(paymentMode.toLowerCase())) {
+    return res.status(400).json({ error: 'Invalid payment mode' });
+  }
+  paymentMode = paymentMode.toLowerCase();
 
-    // Note: hsn is stored on line items; tax slab is resolved via lib/tax.js
-    items.push({
-      id: p.id,
-      sku: p.sku,
-      name: p.name,
-      hsn: p.hsn,
-      price: p.price,
-      qty: q
-    });
+  var status = body.status == null || body.status === '' ? 'completed' : body.status;
+  if (status !== 'completed' && status !== 'pending') {
+    return res.status(400).json({ error: 'Invalid order status' });
+  }
+  if (body.customer != null && typeof body.customer !== 'string') {
+    return res.status(400).json({ error: 'Customer name must be text' });
+  }
+  var customerName = (body.customer || '').trim() || 'Walk-in';
+  var customerId = null;
+  if (body.customerId != null && body.customerId !== '') {
+    if (typeof body.customerId !== 'number' && typeof body.customerId !== 'string') {
+      return res.status(400).json({ error: 'Invalid customer ID' });
+    }
+    var customer = ledger.findCustomer(db, Number(body.customerId));
+    if (!customer) return res.status(400).json({ error: 'Customer account not found' });
+    customerId = customer.id;
+    customerName = customer.name;
   }
 
   var stock = inventory.check(db.products, items);
@@ -69,16 +77,6 @@ router.post('/orders', function (req, res) {
   }
 
   var totals = pricing.computeTotals(items, rawCoupon);
-  var paymentMode = (body.paymentMode || 'cash').toLowerCase();
-  var customerName = (body.customer || '').trim() || 'Walk-in';
-  var customerId = body.customerId ? Number(body.customerId) : null;
-
-  if (customerId) {
-    var custObj = ledger.findCustomer(db, customerId);
-    if (custObj) {
-      customerName = custObj.name;
-    }
-  }
 
   if (paymentMode === 'khata') {
     if (!customerId) {
@@ -96,7 +94,7 @@ router.post('/orders', function (req, res) {
     customer: customerName,
     customerId: customerId,
     paymentMode: paymentMode,
-    status: body.status || 'completed',
+    status: status,
     items: items,
     coupon: rawCoupon,
     subtotal: totals.subtotal,
